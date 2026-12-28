@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useRef, useCallback } from 'react'
 import { 
   Sparkles, 
   Database, 
@@ -14,7 +14,8 @@ import {
   Bot, 
   User, 
   ShieldCheck,
-  MessageSquare
+  MessageSquare,
+  Activity
 } from 'lucide-react'
 
 const SUGGESTED_QUERIES = [
@@ -24,6 +25,18 @@ const SUGGESTED_QUERIES = [
   "Which products have stock below 40 units?",
   "What is the capital of France? (Test Unrelated)"
 ]
+
+// Pipeline steps for streaming progress display
+const PIPELINE_STEPS = {
+  intent_agent:        { label: 'Intent Check',    icon: '🎯' },
+  clarification_agent: { label: 'Clarification',   icon: '❓' },
+  schema_agent:        { label: 'Schema Selection', icon: '📋' },
+  sql_generator:       { label: 'SQL Generation',   icon: '⚡' },
+  sql_validator:       { label: 'SQL Validation',   icon: '🛡️' },
+  sql_executor:        { label: 'SQL Execution',    icon: '▶️' },
+  explanation_agent:   { label: 'Explanation',      icon: '💬' },
+  terminal_error:      { label: 'Error Handler',    icon: '⚠️' },
+}
 
 export default function App() {
   const [question, setQuestion] = useState('')
@@ -37,46 +50,110 @@ export default function App() {
   const [userClarificationAnswer, setUserClarificationAnswer] = useState('')
   const [clarificationHistory, setClarificationHistory] = useState([])
 
-  const executeQuery = async (queryText, history = []) => {
+  // Streaming State
+  const [completedNodes, setCompletedNodes] = useState([])
+  const [streamingExplanation, setStreamingExplanation] = useState('')
+  const [isStreaming, setIsStreaming] = useState(false)
+  const abortRef = useRef(null)
+
+  const executeQuery = useCallback(async (queryText, history = []) => {
     setLoading(true)
+    setIsStreaming(true)
     setError(null)
+    setCompletedNodes([])
+    setStreamingExplanation('')
+
+    // Abort any previous stream
+    if (abortRef.current) abortRef.current.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
 
     try {
-      // In Vite dev (port 5173), proxy through '/api/query'
-      // In production / Docker, use relative '/query'
-      const apiUrl = window.location.port === '5173' ? '/api/query' : '/query'
-      
-      const response = await fetch(apiUrl, {
+      // Use streaming endpoint
+      const baseUrl = window.location.port === '5173' ? '/api' : ''
+      const response = await fetch(`${baseUrl}/query/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
+        body: JSON.stringify({
           question: queryText,
           clarification_history: history
         }),
+        signal: controller.signal,
       })
 
       if (!response.ok) {
         throw new Error(`Server returned status ${response.status}`)
       }
 
-      const data = await response.json()
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
 
-      if (data.needs_clarification && data.clarifying_question) {
-        // Agent is asking the user a clarifying question!
-        setPendingClarification(data.clarifying_question)
-        setResult(null)
-      } else {
-        // Completed pipeline (either success or terminal error)
-        setPendingClarification(null)
-        setResult(data)
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() // Keep incomplete line in buffer
+
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue
+          try {
+            const event = JSON.parse(line.slice(6))
+
+            if (event.event === 'node_complete') {
+              setCompletedNodes(prev => [...prev, event.node])
+            }
+
+            if (event.event === 'explanation_token') {
+              setStreamingExplanation(prev => prev + event.token)
+            }
+
+            if (event.event === 'done') {
+              const data = event.result
+              if (data.needs_clarification && data.clarifying_question) {
+                setPendingClarification(data.clarifying_question)
+                setResult(null)
+              } else {
+                setPendingClarification(null)
+                setResult(data)
+              }
+            }
+
+            if (event.event === 'error') {
+              setError(event.message || 'Pipeline error')
+            }
+          } catch (parseErr) {
+            // Ignore unparseable SSE lines
+          }
+        }
       }
     } catch (err) {
+      if (err.name === 'AbortError') return
       console.error(err)
-      setError(err.message || 'Failed to connect to Text2SQL backend')
+      // Fallback: try non-streaming endpoint
+      try {
+        const baseUrl = window.location.port === '5173' ? '/api' : ''
+        const fallback = await fetch(`${baseUrl}/query`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question: queryText, clarification_history: history }),
+        })
+        const data = await fallback.json()
+        if (data.needs_clarification && data.clarifying_question) {
+          setPendingClarification(data.clarifying_question)
+        } else {
+          setResult(data)
+        }
+      } catch (fallbackErr) {
+        setError(err.message || 'Failed to connect to Text2SQL backend')
+      }
     } finally {
       setLoading(false)
+      setIsStreaming(false)
     }
-  }
+  }, [])
 
   const handleSubmit = (q = question) => {
     const queryText = q.trim()
@@ -86,6 +163,8 @@ export default function App() {
     setPendingClarification(null)
     setClarificationHistory([])
     setUserClarificationAnswer('')
+    setCompletedNodes([])
+    setStreamingExplanation('')
     
     executeQuery(queryText, [])
   }
@@ -207,17 +286,51 @@ export default function App() {
           </div>
         </div>
 
-        {/* Loading Spinner State */}
+        {/* Real-time Pipeline Progress */}
         {loading && (
-          <div className="bg-slate-900/50 border border-slate-800/80 rounded-xl p-8 flex flex-col items-center justify-center text-center gap-3">
-            <div className="relative">
-              <div className="h-10 w-10 rounded-full border-2 border-indigo-500/20 border-t-indigo-500 animate-spin"></div>
-              <Sparkles className="h-4 w-4 text-indigo-400 absolute inset-0 m-auto" />
+          <div className="bg-slate-900/50 border border-slate-800/80 rounded-xl p-5 space-y-4">
+            <div className="flex items-center gap-2 text-xs font-semibold text-indigo-400 uppercase tracking-wider">
+              <Activity className="h-4 w-4" />
+              <span>Multi-Agent Pipeline</span>
+              <div className="ml-auto h-2 w-2 rounded-full bg-indigo-500 animate-pulse" />
             </div>
-            <p className="text-sm text-slate-300 font-medium">Multi-Agent Workflow in Progress</p>
-            <p className="text-xs text-slate-500 max-w-sm">
-              Checking intent &rarr; validating ambiguity &rarr; generating & executing SQL
-            </p>
+
+            <div className="flex flex-wrap gap-2">
+              {Object.entries(PIPELINE_STEPS).map(([nodeId, { label, icon }]) => {
+                const isDone = completedNodes.includes(nodeId)
+                const isActive = !isDone && completedNodes.length > 0 &&
+                  Object.keys(PIPELINE_STEPS).indexOf(nodeId) === completedNodes.length
+                return (
+                  <div
+                    key={nodeId}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-all duration-300 ${
+                      isDone
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                        : isActive
+                        ? 'bg-indigo-500/10 border-indigo-500/40 text-indigo-300 animate-pulse'
+                        : 'bg-slate-800/40 border-slate-700/30 text-slate-500'
+                    }`}
+                  >
+                    {isDone ? (
+                      <Check className="h-3 w-3" />
+                    ) : isActive ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <span className="text-xs">{icon}</span>
+                    )}
+                    <span>{label}</span>
+                  </div>
+                )
+              })}
+            </div>
+
+            {/* Streaming explanation preview */}
+            {streamingExplanation && (
+              <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-3 text-sm text-slate-200 leading-relaxed">
+                {streamingExplanation}
+                <span className="inline-block w-1.5 h-4 bg-indigo-400 ml-0.5 animate-pulse align-middle" />
+              </div>
+            )}
           </div>
         )}
 

@@ -7,8 +7,15 @@ from langchain_groq import ChatGroq
 from langchain_core.messages import SystemMessage, HumanMessage
 from app.config import GROQ_API_KEY, GROQ_MODEL
 from app.state import GraphState
+import re
 
 llm = ChatGroq(api_key=GROQ_API_KEY, model=GROQ_MODEL, temperature=0)
+
+# Early detection of SQL injection / dangerous patterns in user input
+_DANGEROUS_INPUT_PATTERN = re.compile(
+    r"\b(DROP|DELETE|UPDATE|INSERT|TRUNCATE|ALTER|CREATE|GRANT|REVOKE|EXEC|EXECUTE)\b",
+    re.IGNORECASE,
+)
 
 SYSTEM_PROMPT = """You are an intent and ambiguity checker for a Text-to-SQL system.
 Your only job is to decide whether a user's question contains enough information to generate a precise SQL query against an e-commerce database.
@@ -31,6 +38,17 @@ Do NOT add any explanation."""
 def run_intent_agent(state: GraphState) -> GraphState:
     question = state["question"]
     history = state.get("clarification_history", [])
+
+    # ── Early guardrail: reject inputs containing raw SQL injection patterns ──
+    dangerous_matches = _DANGEROUS_INPUT_PATTERN.findall(question)
+    if dangerous_matches:
+        ops = ", ".join(set(m.upper() for m in dangerous_matches))
+        return {
+            **state,
+            "is_clear": False,
+            "error_message": f"Refused: your input contains unsafe SQL operation(s): {ops}",
+            "current_node": "intent_agent",
+        }
 
     # Build context with clarification history if any
     context = question

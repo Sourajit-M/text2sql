@@ -55,3 +55,33 @@ def run_explanation_agent(state: GraphState) -> GraphState:
         "final_answer": explanation,
         "current_node": "explanation_agent",
     }
+
+
+def stream_explanation(state: GraphState):
+    """Generator that yields explanation tokens one by one.
+    Used by the streaming endpoint for token-level SSE."""
+    question = state["question"]
+    rows = state.get("query_result", [])
+    history = state.get("clarification_history", [])
+
+    effective_q = question
+    if history:
+        effective_q += " " + " ".join(t["user_answer"] for t in history)
+
+    result_preview = rows[:20] if rows else []
+    result_str = json.dumps(result_preview, indent=2, default=str)
+    total_rows = len(rows) if rows else 0
+
+    context = (
+        f"User question: {effective_q}\n\n"
+        f"Result ({total_rows} row(s) total, showing up to 20):\n{result_str}"
+    )
+
+    messages = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content=context),
+    ]
+
+    for chunk in llm.stream(messages):
+        if chunk.content:
+            yield chunk.content

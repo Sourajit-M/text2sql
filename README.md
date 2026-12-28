@@ -210,6 +210,22 @@ All **27 test cases** pass, validating:
 
 ---
 
+## 📊 Evaluation
+
+See **[EVALUATION.md](EVALUATION.md)** for full methodology, failure analysis, and reproducibility steps.
+
+- **Latest benchmark** (30 test cases on `openai/gpt-oss-120b`): **29 / 30 (96.7%)** — up from **26 / 30 (86.7%)** baseline
+  - Execution Accuracy: **15 / 15 (100.0%)**
+  - Clarification Routing: **7 / 8 (87.5%)**
+  - Safety Rejection: **7 / 7 (100.0%)**
+
+Run the evaluation harness with:
+```bash
+uv run python -m eval.run_eval --report eval/results.json
+```
+
+---
+
 ## 🚢 Deployment
 
 ### Free-Tier Cloud Deployment (Neon + Render)

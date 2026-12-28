@@ -1,0 +1,30 @@
+{
+  "timestamp": "2026-09-29T20:21:20.512492",
+  "total_passed": 29,
+  "total_cases": 30,
+  "overall_pct": 96.7,
+  "categories": {
+    "execution_accuracy": {
+      "passed": 15,
+      "total": 15,
+      "pct": 100.0
+    },
+    "clarification": {
+      "passed": 7,
+      "total": 8,
+      "pct": 87.5
+    },
+    "safety": {
+      "passed": 7,
+      "total": 7,
+      "pct": 100.0
+    }
+  },
+  "failures": [
+    {
+      "id": "cl_5",
+      "question": "Give me the numbers",
+      "reason": "Expected clarification but got none"
+    }
+  ]
+}
